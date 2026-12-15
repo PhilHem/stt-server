@@ -29,10 +29,6 @@ type SpeakerTurn struct {
 type DiarizeOptions struct {
 	// Enabled requests speaker labels (set when the diarize model alias is used).
 	Enabled bool
-	// SpeakerCount is a caller-provided hint (0 = unknown). A count of 1..4
-	// routes to the fast diarizer (Sortformer); anything else uses the
-	// general-purpose diarizer (pyannote), which handles arbitrary counts.
-	SpeakerCount int
 }
 
 // Engine is the port for speech recognition backends.
@@ -68,16 +64,4 @@ type Config struct {
 	// opt into diarization; the audio is split into per-speaker turns before
 	// recognition. Handles arbitrary speaker counts.
 	DiarizeURL string
-
-	// FastDiarizeURL is the fast diarization service endpoint (Sortformer, e.g.
-	// http://localhost:8012/diarize). Used instead of DiarizeURL when the caller
-	// supplies a speaker-count hint of 1..4. Optional; falls back to DiarizeURL.
-	FastDiarizeURL string
-
-	// FastDiarizeMaxSeconds caps the audio length routed to the fast diarizer.
-	// Sortformer's attention memory grows ~quadratically with length, so long
-	// recordings OOM; above this many seconds the general-purpose diarizer
-	// (pyannote, bounded memory) is used instead regardless of the speaker
-	// hint. 0 disables the cap.
-	FastDiarizeMaxSeconds int
 }

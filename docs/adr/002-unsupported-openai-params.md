@@ -18,7 +18,7 @@ Parakeet uses greedy decoding (argmax at each step). There is no sampling step w
 OpenAI uses this to control whether word-level or segment-level timestamps are returned. Our implementation returns both by default in verbose_json. The parameter is accepted and ignored.
 
 ### `diarize` / `known_speaker_names` — Not supported
-Speaker diarization is a GPT-4o Transcribe feature that requires a separate model component. Parakeet V3 is a single-speaker ASR model. Adding diarization would require integrating a separate diarization model (e.g., Pyannote). This is a potential future enhancement but not in current scope.
+Use the configured model alias to request speaker labels from the external diarization service. The service determines the speaker count.
 
 ### `include` (logprobs) — Not supported
 Log probabilities are model-internal data that sherpa-onnx's Go bindings don't expose. Would require changes to the sherpa-onnx C API.

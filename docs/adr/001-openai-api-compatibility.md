@@ -17,7 +17,7 @@ We implement the subset of the OpenAI API that:
 - `GET /v1/models` for model discovery
 - `GET /health` for readiness probes
 - `response_format`: json, text, verbose_json, srt, vtt
-- `model` parameter (accepted, single model served)
+- `model` parameter (the configured diarization alias requests speaker labels)
 - `language` parameter (accepted, Parakeet auto-detects)
 - `verbose_json` returns `text`, `task`, `language`, `duration`, `words`, `segments`
 - 429 + Retry-After for rate limiting (OpenAI SDK auto-retries)
@@ -35,4 +35,4 @@ We implement the subset of the OpenAI API that:
 ## Consequences
 - LiteLLM's `drop_params: true` safely ignores unsupported parameters
 - OpenAI SDK works without modification for transcription workflows
-- Features requiring model changes (diarization, streaming) are out of scope until Parakeet or sherpa-onnx supports them
+- Features requiring model changes (streaming) are out of scope until Parakeet or sherpa-onnx supports them

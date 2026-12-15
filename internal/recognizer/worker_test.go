@@ -120,7 +120,7 @@ func TestWorkerRoundTrip(t *testing.T) {
 		t.Fatalf("model type %q", w.ModelType())
 	}
 	samples := speech(1 << 20) // far beyond the pipe buffer
-	res, err := w.Transcribe(context.Background(), samples, 16000, DiarizeOptions{Enabled: true, SpeakerCount: 2})
+	res, err := w.Transcribe(context.Background(), samples, 16000, DiarizeOptions{Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}

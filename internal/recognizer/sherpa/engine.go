@@ -19,8 +19,6 @@ type Engine struct {
 	inner     *sherpa.OfflineRecognizer
 	vad       *sherpa.VoiceActivityDetector // nil unless a VAD model is configured
 	diar      *httpDiarizer                 // nil unless a diarization service is configured
-	fastDiar  *httpDiarizer                 // nil unless a fast (Sortformer) service is configured
-	fastMax   float64                       // max audio seconds for the fast diarizer (0 = no cap)
 	modelType string
 	budget    *Budget // per-worker batch estimate; nil = unbounded
 }
@@ -59,18 +57,9 @@ func New(cfg recognizer.Config) (recognizer.Engine, error) {
 		slog.Info("VAD segmentation enabled", "model", cfg.VadModel)
 	}
 
-	// Optional speaker diarization via an external GPU service. When configured,
-	// a request can opt in (see Transcribe's diar options). The general-purpose
-	// diarizer (pyannote) handles arbitrary speaker counts; the fast diarizer
-	// (Sortformer) is used when the caller hints 1..4 speakers.
 	if cfg.DiarizeURL != "" {
 		eng.diar = newHTTPDiarizer(cfg.DiarizeURL)
 		slog.Info("speaker diarization available", "url", cfg.DiarizeURL)
-	}
-	if cfg.FastDiarizeURL != "" {
-		eng.fastDiar = newHTTPDiarizer(cfg.FastDiarizeURL)
-		eng.fastMax = float64(cfg.FastDiarizeMaxSeconds)
-		slog.Info("fast speaker diarization available", "url", cfg.FastDiarizeURL, "max_seconds", cfg.FastDiarizeMaxSeconds)
 	}
 
 	return eng, nil
@@ -94,16 +83,8 @@ func (e *Engine) Transcribe(ctx context.Context, samples []float32, sampleRate i
 	// batches so the encoder runs on the GPU with full occupancy.
 	var segs []segment
 	diarized := false
-	durationSec := float64(len(samples)) / float64(sampleRate)
-	if diarizer := e.pickDiarizer(diar, durationSec); diarizer != nil {
-		ds, err := diarizer.segments(ctx, samples, sampleRate)
-		// The fast diarizer (Sortformer) can OOM on long audio; rather than
-		// drop straight to an unlabelled transcript, retry with the
-		// general-purpose diarizer (pyannote) which has bounded memory.
-		if err != nil && diarizer == e.fastDiar && e.diar != nil {
-			slog.Warn("fast diarization failed; retrying with general-purpose diarizer", "error", err)
-			ds, err = e.diar.segments(ctx, samples, sampleRate)
-		}
+	if diar.Enabled && e.diar != nil {
+		ds, err := e.diar.segments(ctx, samples, sampleRate)
 		if err != nil {
 			// Don't fail the whole request on a diarization hiccup — fall back
 			// to a plain transcript without speaker labels.
@@ -145,22 +126,6 @@ func (e *Engine) Transcribe(ctx context.Context, samples []float32, sampleRate i
 	}
 	res.Duration = float32(len(samples)) / float32(sampleRate)
 	return res, nil
-}
-
-// pickDiarizer chooses the diarization backend for a request, or nil when
-// diarization is not requested/available. A caller-supplied hint of 1..4
-// speakers prefers the fast diarizer (Sortformer) — but only for audio short
-// enough to fit its quadratic attention memory; longer recordings fall to the
-// general-purpose diarizer (pyannote), which also handles arbitrary counts.
-func (e *Engine) pickDiarizer(diar recognizer.DiarizeOptions, durationSec float64) *httpDiarizer {
-	if !diar.Enabled {
-		return nil
-	}
-	if diar.SpeakerCount >= 1 && diar.SpeakerCount <= 4 && e.fastDiar != nil &&
-		(e.fastMax <= 0 || durationSec <= e.fastMax) {
-		return e.fastDiar
-	}
-	return e.diar
 }
 
 // maxBatch applies only when no VRAM estimate is configured.
