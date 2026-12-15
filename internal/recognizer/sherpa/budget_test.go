@@ -115,3 +115,28 @@ func TestNilBudgetIsNoOp(t *testing.T) {
 	}
 	b.release(5) // must not panic
 }
+
+func TestBudgetLimitsQuietCutAndPreservesSamples(t *testing.T) {
+	const sr = 1600
+	b := newTestBudget(1)
+	limit := int(b.maxWindowSeconds()) * sr
+	audio := fill(limit*2, 0.8)
+	// The quietest cut lies after the limit. It must not extend the window.
+	clear(audio[limit+sr : limit+2*sr])
+	e := &Engine{budget: b}
+	got := e.ensureFitsBudget([]segment{{start: 301, speaker: 2, samples: audio}}, sr)
+	offset := 301
+	for _, s := range got {
+		n := len(s.samples)
+		if n == 0 || n > limit || s.start != offset || s.speaker != 2 || &s.samples[0] != &audio[offset-301] {
+			t.Fatalf("offset=%d, start=%d, samples=%d, limit=%d, speaker=%d", offset, s.start, n, limit, s.speaker)
+		}
+		offset += n
+	}
+	if offset != 301+len(audio) {
+		t.Fatalf("ended at %d", offset)
+	}
+	if b.cost(1, float64(limit)/sr+2) <= b.budgetGB {
+		t.Fatal("prediction hides over-budget window")
+	}
+}

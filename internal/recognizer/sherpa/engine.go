@@ -208,8 +208,8 @@ type grp struct {
 // planBatches groups segments into decode batches. Unbounded, it falls back to
 // fixed maxBatch-sized groups (current behaviour). With a budget set it greedily
 // grows each batch while the predicted cost (safety·max(floor, k·n·longestSec −
-// base)) stays within budget and within the per-length batch limit — so peak
-// VRAM is bounded no matter how many segments a long file produces.
+// base)) stays within budget and within the per-length batch limit — using
+// the longest stream to account for padding.
 func (e *Engine) planBatches(segs []segment, sampleRate int) []grp {
 	var groups []grp
 	if e.budget == nil {
@@ -264,7 +264,9 @@ func (e *Engine) ensureFitsBudget(segs []segment, sampleRate int) []segment {
 			out = append(out, sg)
 			continue
 		}
-		for _, w := range splitWindows(sg.samples, sampleRate, maxWin, chunkSearchSeconds) {
+		// Keep the full quiet-cut search inside the admission limit.
+		search := min(chunkSearchSeconds, maxWin/3)
+		for _, w := range splitWindows(sg.samples, sampleRate, maxWin-search, search) {
 			out = append(out, segment{start: sg.start + w.start, samples: sg.samples[w.start:w.end], speaker: sg.speaker})
 		}
 	}
@@ -294,9 +296,8 @@ func (e *Engine) decodeBatched(ctx context.Context, segs []segment, sampleRate i
 			break
 		}
 		// Reserve this batch's predicted VRAM from the global budget; blocks
-		// (cancellable) until it frees, so the sum of concurrent decodes never
-		// exceeds the budget and the onnxruntime arena's high-water mark stays
-		// ≤ budget. No-op when unbounded.
+		// (cancellable) until it frees, so concurrent batches share the
+		// same estimated allowance. No-op when unbounded.
 		if err := e.budget.acquire(ctx, g.cost); err != nil {
 			break // ctx cancelled/timed out while waiting for budget
 		}

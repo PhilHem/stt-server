@@ -11,25 +11,11 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-// Budget is the process-global GPU-memory admission controller. It is the only
-// graceful lever available: the onnxruntime CUDA arena cannot be capped through
-// sherpa-onnx, and an over-budget allocation does not throttle — it throws an
-// Ort::Exception that crosses the cgo boundary as an uncatchable process abort.
-// So the engine must PREVENT any decode (and the sum of concurrent decodes) from
-// ever exceeding a configured budget.
-//
-// The invariant that makes this OOM-proof for ANY audio length: onnxruntime's
-// BFC arena grows to its largest single-allocation high-water mark and retains
-// it. That peak is governed by the padded batch span (batchCount × longest
-// stream seconds), NOT by total audio length — sherpa pads every stream in a
-// batch to the longest. So if every DecodeStreams call is predicted (with a
-// safety factor) to cost ≤ budget and we refuse anything larger, the arena can
-// never be forced past budget. A 4.5 h file just produces more sequential
-// batches — more wall-clock, never more peak VRAM.
-//
-// A nil *Budget means "unbounded" (the cost knobs are unset): every method is a
-// no-op and the engine behaves exactly as before. Enable by setting
-// STT_VRAM_BUDGET_MB.
+// Budget estimates the working set of concurrent decodes in this process.
+// Sherpa pads each stream to the longest one in its batch. This estimate
+// cannot reserve VRAM or account for model weights, allocator growth or
+// other GPU users. A native allocation failure can still abort the process.
+// Set STT_VRAM_BUDGET_MB to enable admission control. A nil Budget disables it.
 type Budget struct {
 	sem      *semaphore.Weighted
 	capMilli int64 // semaphore capacity in milli-GB == round(budgetGB*1000)
@@ -97,17 +83,13 @@ func sharedBudget() *Budget {
 }
 
 // cost is the conservative predicted peak VRAM (GB) of decoding n streams whose
-// longest is longestSec seconds. Clamped to budgetGB so a single batch can
-// always eventually acquire the whole semaphore.
+// longest is longestSec seconds. Only the semaphore weight is clamped.
+// Planning needs the full estimate to detect an oversized batch.
 func (b *Budget) cost(n int, longestSec float64) float64 {
 	if b == nil {
 		return 0
 	}
-	c := b.safety * math.Max(b.floorGB, b.k*float64(n)*longestSec-b.base)
-	if c > b.budgetGB {
-		c = b.budgetGB
-	}
-	return c
+	return b.safety * math.Max(b.floorGB, b.k*float64(n)*longestSec-b.base)
 }
 
 // maxWindowSeconds is the largest window W for which cost(1, W) == budget, i.e.
