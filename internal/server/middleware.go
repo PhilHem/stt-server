@@ -43,12 +43,16 @@ func httpError(w http.ResponseWriter, r *http.Request, ctx context.Context, reqI
 	}, traceAttrs(ctx)...)
 	slog.Warn("request error", logAttrs...)
 
+	errorType := "invalid_request_error"
+	if code >= 500 {
+		errorType = "server_error"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]any{
 		"error": map[string]any{
 			"message": msg,
-			"type":    "invalid_request_error",
+			"type":    errorType,
 			"code":    strconv.Itoa(code),
 		},
 	})

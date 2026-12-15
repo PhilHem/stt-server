@@ -23,7 +23,15 @@ import (
 	"github.com/PhilHem/stt-server/internal/server"
 )
 
+// sherpaWorkerArg, as the only argument, runs this binary as a sherpa-onnx
+// worker child (see recognizer.Worker) instead of the API server.
+const sherpaWorkerArg = "sherpa-worker"
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == sherpaWorkerArg {
+		os.Exit(runSherpaWorker())
+	}
+
 	var modelName, cacheDir, logFormat, logLevel, otelEndpoint, backend, grpcEndpoint, vadModel string
 	var diarURL, fastDiarURL string
 	var maxAudioSec, requestTimeoutSec, fastDiarMaxSec int
@@ -89,7 +97,7 @@ func main() {
 	}
 
 	// Select inference backend and create pool
-	pool, poolErr := createPool(backend, modelName, cacheDir, grpcEndpoint, vadModel, diarURL, fastDiarURL, fastDiarMaxSec, &cfg)
+	pool, poolErr := createPool(backend, modelName, cacheDir, grpcEndpoint, vadModel, diarURL, fastDiarURL, fastDiarMaxSec, logFormat, logLevel, &cfg)
 	if poolErr != nil {
 		slog.Error("failed to create inference pool", "error", poolErr)
 		os.Exit(1)
@@ -126,7 +134,11 @@ func main() {
 	shutdownCtx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	// ListenAndServe returns as soon as Shutdown starts; wait for the drain
+	// before the deferred pool.Close stops the workers.
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-shutdownCtx.Done()
 		slog.Info("shutting down, draining in-flight requests...")
 		drainCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -141,10 +153,27 @@ func main() {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
+	<-drained
 	slog.Info("server stopped gracefully")
 }
 
-func createPool(backend, modelName, cacheDir, grpcEndpoint, vadModel, diarURL, fastDiarURL string, fastDiarMaxSec int, cfg *config.Config) (*recognizer.Pool, error) {
+// runSherpaWorker serves one sherpa-onnx engine to the parent over fd 3/4.
+func runSherpaWorker() int {
+	// The parent drains requests on SIGTERM/SIGINT and then closes our input;
+	// dying on the same signal would fail the requests it is draining.
+	signal.Ignore(syscall.SIGTERM, syscall.SIGINT)
+	if err := observe.SetupLogging(config.EnvOr("STT_LOG_FORMAT", "text"), config.EnvOr("STT_LOG_LEVEL", "info")); err != nil {
+		slog.Error("invalid logging config", "error", err)
+		return 1
+	}
+	if err := recognizer.ServeWorker(os.NewFile(3, "worker-in"), os.NewFile(4, "worker-out"), sherpaengine.New); err != nil {
+		slog.Error("sherpa worker stopped", "error", err)
+		return 1
+	}
+	return 0
+}
+
+func createPool(backend, modelName, cacheDir, grpcEndpoint, vadModel, diarURL, fastDiarURL string, fastDiarMaxSec int, logFormat, logLevel string, cfg *config.Config) (*recognizer.Pool, error) {
 	switch backend {
 	case "sherpa-onnx":
 		if modelName == "" {
@@ -155,7 +184,26 @@ func createPool(backend, modelName, cacheDir, grpcEndpoint, vadModel, diarURL, f
 			return nil, fmt.Errorf("resolve model: %w", err)
 		}
 		cfg.ModelDir = modelDir
-		return recognizer.NewPool(sherpaengine.New, recognizer.Config{
+
+		// Each pool slot runs sherpa-onnx in its own child process, so a native
+		// abort fails one request instead of the whole server.
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("locate own binary: %w", err)
+		}
+		env := append(os.Environ(), "STT_LOG_FORMAT="+logFormat, "STT_LOG_LEVEL="+logLevel)
+		if mb := config.EnvInt("STT_VRAM_BUDGET_MB", 0); mb > 0 && cfg.PoolSize > 1 {
+			// Every worker enforces its own budget; split it so their sum stays within the GPU budget.
+			env = append(env, fmt.Sprintf("STT_VRAM_BUDGET_MB=%d", max(mb/cfg.PoolSize, 1)))
+		}
+		newCmd := func() *exec.Cmd {
+			cmd := exec.Command(exe, sherpaWorkerArg)
+			cmd.Env = env
+			return cmd
+		}
+		return recognizer.NewPool(func(c recognizer.Config) (recognizer.Engine, error) {
+			return recognizer.NewWorker(newCmd, c)
+		}, recognizer.Config{
 			ModelDir:              cfg.ModelDir,
 			NumThreads:            cfg.NumThreads,
 			Provider:              cfg.Provider,

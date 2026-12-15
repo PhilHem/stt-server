@@ -42,14 +42,16 @@ type diarResponse struct {
 // their speaker: same-speaker turns are merged, then each turn is split into
 // windows the recognizer can handle.
 func (d *httpDiarizer) segments(ctx context.Context, samples []float32, sampleRate int) ([]segment, error) {
-	wav := encodeWAV(samples, sampleRate)
-
+	// A 4.5-hour WAV is 518 MB. Encode directly into the multipart buffer
+	// and leave room for both MIME boundaries to avoid a second full copy.
 	var body bytes.Buffer
+	body.Grow(44 + 2*len(samples) + 1024)
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreateFormFile("file", "audio.wav")
 	if err != nil {
 		return nil, fmt.Errorf("diarize: build request: %w", err)
 	}
+	wav := appendWAV(body.AvailableBuffer(), samples, sampleRate)
 	if _, err := part.Write(wav); err != nil {
 		return nil, fmt.Errorf("diarize: write audio: %w", err)
 	}
@@ -124,10 +126,10 @@ func mergeTurns(segs []diarSegment, gapSec float64) []diarTurn {
 	return turns
 }
 
-// encodeWAV renders float32 samples as a 16-bit mono PCM WAV.
-func encodeWAV(samples []float32, sampleRate int) []byte {
+// appendWAV renders float32 samples as a 16-bit mono PCM WAV.
+func appendWAV(dst []byte, samples []float32, sampleRate int) []byte {
 	dataLen := len(samples) * 2
-	buf := bytes.NewBuffer(make([]byte, 0, 44+dataLen))
+	buf := bytes.NewBuffer(dst)
 	buf.WriteString("RIFF")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataLen))
 	buf.WriteString("WAVE")
@@ -141,6 +143,7 @@ func encodeWAV(samples []float32, sampleRate int) []byte {
 	_ = binary.Write(buf, binary.LittleEndian, uint16(16))           // bits/sample
 	buf.WriteString("data")
 	_ = binary.Write(buf, binary.LittleEndian, uint32(dataLen))
+	dst = buf.Bytes()
 	for _, s := range samples {
 		v := int32(s * 32767)
 		if v > 32767 {
@@ -148,7 +151,7 @@ func encodeWAV(samples []float32, sampleRate int) []byte {
 		} else if v < -32768 {
 			v = -32768
 		}
-		_ = binary.Write(buf, binary.LittleEndian, int16(v))
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(v))
 	}
-	return buf.Bytes()
+	return dst
 }

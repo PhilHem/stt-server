@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -284,10 +285,13 @@ func handleTranscription(pool *recognizer.Pool, cfg config.Config, m *observe.Me
 		inferSpan.End()
 
 		if err != nil {
-			m.RequestsTotal.WithLabelValues("408", "").Inc()
-			span.SetStatus(codes.Error, "inference failed")
-			slog.Debug("transcription failed", "error", err)
-			httpError(w, r, ctx, reqID, http.StatusRequestTimeout, observe.TraceAttrs, "transcription timed out")
+			code, message := http.StatusInternalServerError, "transcription failed"
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				code, message = http.StatusRequestTimeout, "transcription timed out"
+			}
+			m.RequestsTotal.WithLabelValues(strconv.Itoa(code), "").Inc()
+			span.SetStatus(codes.Error, message)
+			httpError(w, r, ctx, reqID, code, observe.TraceAttrs, "%s", message)
 			return
 		}
 

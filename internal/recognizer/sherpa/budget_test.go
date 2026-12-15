@@ -1,14 +1,14 @@
 package sherpa
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
-
-	"golang.org/x/sync/semaphore"
 )
 
 func newTestBudget(budgetGB float64) *Budget {
-	b := &Budget{
+	return &Budget{
 		budgetGB: budgetGB,
 		k:        0.0260417,
 		base:     1.75,
@@ -16,9 +16,6 @@ func newTestBudget(budgetGB float64) *Budget {
 		floorGB:  0.5,
 		hardCap:  16,
 	}
-	b.capMilli = int64(math.Round(budgetGB * milliPerGB))
-	b.sem = semaphore.NewWeighted(b.capMilli)
-	return b
 }
 
 // The whole point of the design: no decode batch may ever be predicted to cost
@@ -110,8 +107,38 @@ func TestNilBudgetIsNoOp(t *testing.T) {
 	if b.maxBatchFor(120) < 1<<20 {
 		t.Error("nil budget maxBatchFor should be effectively unbounded")
 	}
-	if err := b.acquire(nil, 5); err != nil {
-		t.Errorf("nil budget acquire should be no-op, got %v", err)
+}
+
+func TestCanceledBatchReturnsNoTranscript(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := (&Engine{}).decodeBatched(ctx, []segment{{samples: []float32{1}}}, 16000)
+	if result != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, %v", result, err)
 	}
-	b.release(5) // must not panic
+}
+
+func TestBudgetLimitsQuietCutAndPreservesSamples(t *testing.T) {
+	const sr = 1600
+	b := newTestBudget(1)
+	limit := int(b.maxWindowSeconds()) * sr
+	audio := fill(limit*2, 0.8)
+	// The quietest cut lies after the limit. It must not extend the window.
+	clear(audio[limit+sr : limit+2*sr])
+	e := &Engine{budget: b}
+	got := e.ensureFitsBudget([]segment{{start: 301, speaker: 2, samples: audio}}, sr)
+	offset := 301
+	for _, s := range got {
+		n := len(s.samples)
+		if n == 0 || n > limit || s.start != offset || s.speaker != 2 || &s.samples[0] != &audio[offset-301] {
+			t.Fatalf("offset=%d, start=%d, samples=%d, limit=%d, speaker=%d", offset, s.start, n, limit, s.speaker)
+		}
+		offset += n
+	}
+	if offset != 301+len(audio) {
+		t.Fatalf("ended at %d", offset)
+	}
+	if b.cost(1, float64(limit)/sr+2) <= b.budgetGB {
+		t.Fatal("prediction hides over-budget window")
+	}
 }

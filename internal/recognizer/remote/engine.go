@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
 
 	"github.com/PhilHem/stt-server/internal/recognizer"
 	"github.com/PhilHem/stt-server/internal/recognizer/remote/sttpb"
@@ -76,6 +78,9 @@ func (e *Engine) Transcribe(ctx context.Context, samples []float32, sampleRate i
 		SampleRate: int32(sampleRate),
 	})
 	if err != nil {
+		if status.Code(err) == codes.DeadlineExceeded {
+			return nil, context.DeadlineExceeded
+		}
 		return nil, fmt.Errorf("remote transcribe: %w", err)
 	}
 
