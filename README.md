@@ -74,6 +74,8 @@ Error responses use OpenAI's format:
 {"error": {"message": "...", "type": "invalid_request_error", "code": "400"}}
 ```
 
+Each local Sherpa worker runs in a separate process. If native inference aborts, the affected request receives HTTP 500 (`server_error`). The API starts a replacement worker without replaying the audio. Requests waiting for that worker still have their original deadline. A timeout returns HTTP 408.
+
 When all processing slots and the queue are full, the server returns `429` with a `Retry-After: 5` header. OpenAI SDKs and LiteLLM retry this automatically. See [ADR-003](docs/adr/003-queue-and-rate-limiting.md).
 
 ### `GET /health`
@@ -112,6 +114,8 @@ Every flag has a corresponding environment variable. Env vars take precedence wh
 | `--port` | `STT_PORT` | `8000` | HTTP listen port |
 | `--num-threads` | `STT_NUM_THREADS` | `runtime.NumCPU()` | ONNX Runtime inference threads |
 | `--provider` | `STT_PROVIDER` | `cpu` | ONNX Runtime execution provider: `cpu` or `cuda` |
+| `--pool-size` | `STT_POOL_SIZE` | `1` | Number of local Sherpa processes. Each loads its own model. |
+| | `STT_VRAM_BUDGET_MB` | `0` | Estimated batch allowance in MB, divided across workers. Zero disables the estimate. |
 | `--max-concurrent` | `STT_MAX_CONCURRENT` | `4` | Max concurrent transcription requests |
 | `--max-queue` | `STT_MAX_QUEUE` | `8` | Max requests waiting for a processing slot |
 | `--max-file-size` | `STT_MAX_FILE_SIZE_MB` | `100` | Max upload file size in MB |
@@ -234,6 +238,9 @@ docker run -p 8000:8000 -v /path/to/model:/model:ro \
 The container image is ~129 MB. It includes a minimal static ffmpeg built from source with audio-only codecs. The process runs as a non-root `stt` user.
 
 ### GPU (CUDA)
+
+The batch estimate excludes model weights, CUDA overhead and other GPU users.
+It cannot reserve memory. Check peak memory under concurrent load before sharing a GPU.
 
 ```bash
 docker run --gpus all -p 8000:8000 -v stt-cache:/opt/stt/cache \

@@ -1,14 +1,14 @@
 package sherpa
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
-
-	"golang.org/x/sync/semaphore"
 )
 
 func newTestBudget(budgetGB float64) *Budget {
-	b := &Budget{
+	return &Budget{
 		budgetGB: budgetGB,
 		k:        0.0260417,
 		base:     1.75,
@@ -16,9 +16,6 @@ func newTestBudget(budgetGB float64) *Budget {
 		floorGB:  0.5,
 		hardCap:  16,
 	}
-	b.capMilli = int64(math.Round(budgetGB * milliPerGB))
-	b.sem = semaphore.NewWeighted(b.capMilli)
-	return b
 }
 
 // The whole point of the design: no decode batch may ever be predicted to cost
@@ -110,10 +107,15 @@ func TestNilBudgetIsNoOp(t *testing.T) {
 	if b.maxBatchFor(120) < 1<<20 {
 		t.Error("nil budget maxBatchFor should be effectively unbounded")
 	}
-	if err := b.acquire(nil, 5); err != nil {
-		t.Errorf("nil budget acquire should be no-op, got %v", err)
+}
+
+func TestCanceledBatchReturnsNoTranscript(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := (&Engine{}).decodeBatched(ctx, []segment{{samples: []float32{1}}}, 16000)
+	if result != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, %v", result, err)
 	}
-	b.release(5) // must not panic
 }
 
 func TestBudgetLimitsQuietCutAndPreservesSamples(t *testing.T) {
