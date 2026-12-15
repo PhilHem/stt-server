@@ -36,6 +36,9 @@ const (
 type fakeEngine struct{}
 
 func newFakeEngine(cfg Config) (Engine, error) {
+	if cfg.ModelDir == "hang" {
+		time.Sleep(time.Hour)
+	}
 	if cfg.ModelDir == "missing" {
 		return nil, errors.New("no model in missing")
 	}
@@ -232,5 +235,32 @@ func TestWorkerStartError(t *testing.T) {
 	_, err := NewWorker(testWorkerCmd, Config{ModelDir: "missing"})
 	if err == nil || err.Error() != "no model in missing" {
 		t.Fatalf("want the child's start error, got %v", err)
+	}
+}
+
+func TestWorkerStartupHasDeadline(t *testing.T) {
+	w := Worker{newCmd: testWorkerCmd, cfg: Config{ModelDir: "hang"}}
+	if c, _, err := w.start(250 * time.Millisecond); err == nil {
+		c.stop()
+		t.Fatal("hung worker started")
+	}
+}
+func TestPoolReadinessAfterWorkerExit(t *testing.T) {
+	w := newTestWorker(t)
+	pool, err := NewPool(func(Config) (Engine, error) { return w, nil }, Config{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	c := w.child
+	_ = c.cmd.Process.Kill()
+	<-c.exited
+	w.cfg.ModelDir = "missing"
+	if err := pool.Ping(context.Background()); err == nil || strings.Contains(err.Error(), "missing") {
+		t.Fatalf("expected generic unavailability, got %v", err)
+	}
+	w.cfg.ModelDir = ""
+	if err := pool.Ping(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

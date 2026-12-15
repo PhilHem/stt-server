@@ -56,14 +56,17 @@ type workerReply struct {
 	Err    string
 }
 
-const stopTimeout = 10 * time.Second
+const (
+	stopTimeout  = 10 * time.Second
+	startTimeout = 2 * time.Minute
+)
 
 // NewWorker starts the child that newCmd builds and creates its engine from cfg.
 // The child must call ServeWorker with fd 3 as input and fd 4 as output. cfg
 // goes over the pipe, so it never appears on a command line.
 func NewWorker(newCmd func() *exec.Cmd, cfg Config) (Engine, error) {
 	w := &Worker{newCmd: newCmd, cfg: cfg, sem: make(chan struct{}, 1)}
-	c, modelType, err := w.start()
+	c, modelType, err := w.start(startTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -100,13 +103,15 @@ func (w *Worker) Transcribe(ctx context.Context, samples []float32, sampleRate i
 			return nil, r.err
 		}
 		<-w.sem
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if r.reply.Err != "" {
 			return nil, errors.New(r.reply.Err)
 		}
 		return r.reply.Result, nil
 	case <-ctx.Done():
-		// shortcut: cancelling kills the child, so the next request on this slot
-		// waits for a model reload; add a cancel message if cancellations become common.
+		// Native inference has no cancellation API. Stop this worker before reusing its slot.
 		_ = c.fail(ctx.Err())
 		<-done // the sender stops reading samples once the pipes are broken
 		slog.Warn("worker killed after request ended; restarting", "pid", c.cmd.Process.Pid, "error", ctx.Err())
@@ -127,6 +132,10 @@ func (w *Worker) acquire(ctx context.Context) (*child, error) {
 		case w.sem <- struct{}{}:
 		case <-ctx.Done():
 			return nil, fmt.Errorf("inference timed out: %w", ctx.Err())
+		}
+		if err := ctx.Err(); err != nil {
+			<-w.sem
+			return nil, err
 		}
 		if w.closed {
 			<-w.sem
@@ -156,7 +165,7 @@ func (w *Worker) restart() {
 	w.child = nil
 	go func() {
 		defer func() { <-w.sem }()
-		w.child, _, w.startErr = w.start()
+		w.child, _, w.startErr = w.start(startTimeout)
 		if w.startErr != nil {
 			slog.Error("worker restart failed", "error", w.startErr)
 		}
@@ -164,7 +173,7 @@ func (w *Worker) restart() {
 }
 
 // start launches a child and waits until its engine is ready.
-func (w *Worker) start() (*child, string, error) {
+func (w *Worker) start(timeout time.Duration) (*child, string, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, "", err
@@ -193,12 +202,18 @@ func (w *Worker) start() (*child, string, error) {
 		close(c.exited)
 	}()
 
+	// A stuck native initializer must not hold the pool slot indefinitely.
+	timer := time.AfterFunc(timeout, func() { _ = cmd.Process.Kill() })
+	defer timer.Stop()
 	var hello workerHello
 	if err := c.enc.Encode(w.cfg); err != nil {
 		return nil, "", c.fail(err)
 	}
 	if err := c.dec.Decode(&hello); err != nil {
 		return nil, "", c.fail(err)
+	}
+	if !timer.Stop() {
+		return nil, "", c.fail(errors.New("worker startup timed out"))
 	}
 	if hello.Err != "" {
 		c.stop()
@@ -219,6 +234,15 @@ func (w *Worker) Close() {
 	if w.child != nil {
 		w.child.stop()
 	}
+}
+
+// Ping waits for a live engine, including a replacement after a crash.
+func (w *Worker) Ping(ctx context.Context) error {
+	if _, err := w.acquire(ctx); err != nil {
+		return errors.New("recognizer unavailable")
+	}
+	<-w.sem
+	return nil
 }
 
 // ModelType returns the model type the first child reported.

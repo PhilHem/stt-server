@@ -87,6 +87,9 @@ func (p *Pool) Ping(ctx context.Context) error {
 	select {
 	case eng := <-p.instances:
 		defer func() { p.instances <- eng }()
+		if live, ok := eng.(interface{ Ping(context.Context) error }); ok {
+			return live.Ping(ctx)
+		}
 		// Engine is available — for remote backends this confirms the
 		// connection was established. ModelType() is a cached value,
 		// so this doesn't make a network call.
